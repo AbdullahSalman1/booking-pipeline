@@ -1,0 +1,8 @@
+# Keep the build context small: only backend/package*.json and backend/dist are needed.
+**/node_modules
+**/coverage
+.git
+.github
+docs
+*.md
+*.pdf
