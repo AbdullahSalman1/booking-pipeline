@@ -1,5 +1,7 @@
 # 1. Pipeline Architecture
 
+> **Implementation status:** the backend pipeline is fully implemented and running: lint ‖ test, then build, then docker, then deploy. The `frontend` app and its jobs (shown in *italics* and dashed in the diagram) are the planned next step. They slot into the existing matrices without changing the structure.
+
 ## 1.1 Assumptions
 
 | # | Assumption |
@@ -21,22 +23,22 @@
 | `workflow_dispatch` | any | Same as push | Lets someone re-run or redeploy by hand. |
 
 - **Pushes to feature branches do not trigger the pipeline.** Opening a PR already runs CI. Also running on every branch push would run the same checks twice and waste runner minutes.
-- **Changes that only touch documentation are skipped** (`paths-ignore: ['**.md', 'docs/**']`), because nothing that can break is built from them.
+- **Docs-only changes are skipped on `push` to `main`** (`paths-ignore: ['**.md', 'docs/**']`), because there is nothing to rebuild or redeploy. They are **not** skipped on PRs: lint, test and build are required checks, and a required check that never runs would block the merge.
 
 ## 1.3 Jobs / stages
 
 | Stage | Job | Runs on | Depends on (`needs`) | Purpose |
 |-------|-----|---------|----------------------|---------|
-| 1. Verify | `lint` (matrix: frontend, backend) | PR + main | — | ESLint, Prettier check, TypeScript type check |
-| 1. Verify | `test-frontend` | PR + main | — | Jest unit tests |
-| 1. Verify | `test-backend` | PR + main | — | Jest unit and integration tests against a **Postgres service container**. This is a separate job so the frontend tests don't start a database they don't need. |
-| 2. Build | `build` (matrix: frontend, backend) | PR + main | `lint`, `test-frontend`, `test-backend` | `npm run build`. Uploads `dist/` as an artifact. |
+| 1. Verify | `lint` (matrix: backend, *frontend*) | PR + main | — | ESLint, Prettier check, TypeScript type check |
+| 1. Verify | `test-backend` | PR + main | — | Jest unit and integration tests against a **Postgres service container** |
+| 1. Verify | *`test-frontend` (planned)* | PR + main | — | *Jest unit tests. This is a separate job so it doesn't start a database it doesn't need.* |
+| 2. Build | `build` (matrix: backend, *frontend*) | PR + main | `lint`, `test-backend` (+ *`test-frontend`*) | `npm run build`. Uploads `dist/` as an artifact. |
 | 3. Package | `docker` | main only | `build` | Downloads the artifacts, builds the image, pushes it to GHCR tagged with the commit SHA |
 | 4. Deploy | `deploy-production` | main only | `docker` | Uses the `production` **environment** (needs manual approval), deploys the image, then runs a smoke test |
 
 ### Parallel vs sequential
 
-- **Parallel:** lint and the test jobs do not depend on each other, so they start together. `lint` is a **matrix** over `frontend` and `backend`, and there is one test job per app, so **4 jobs run at once** in stage 1. The two `build` jobs also run side by side.
+- **Parallel:** lint and the test jobs do not depend on each other, so they start together. Today that is `lint · backend` ‖ `test · backend`. With the frontend added, the `lint` matrix plus one test job per app gives **4 jobs at once**, and the two `build` jobs also run side by side.
 - **Sequential:**
   - `build` waits for lint and test. There is no point building code that fails its checks.
   - `docker` needs the build output.
@@ -92,8 +94,11 @@ flowchart LR
     S2 --> ART
     ART -->|skipped on PRs| D
     D --> A --> P
+    P -.->|on failure| RB[rollback to previous image]
 
     classDef trigger fill:#e3f2fd,stroke:#1565c0;
+    classDef planned stroke-dasharray: 5 5,color:#777;
+    class LF,TF,BF planned
 ```
 
-**How to read it:** every trigger runs stage 1, where 4 jobs run in parallel. Stage 2 starts only if *all* of them pass. On a pull request the pipeline stops after the build. On `main` it continues to package and deploy, and it pauses for a reviewer before production.
+**How to read it:** every trigger runs stage 1, where all jobs run in parallel (dashed = planned frontend jobs). Stage 2 starts only if *all* of them pass. On a pull request the pipeline stops after the build. On `main` it continues to package and deploy, and it pauses for a reviewer before production.
